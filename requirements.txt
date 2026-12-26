@@ -1,0 +1,11 @@
+groq
+edge-tts
+requests
+moviepy==1.0.3
+google-api-python-client
+google-auth-oauthlib
+Pillow
+yfinance
+mplfinance
+pandas
+pytz
