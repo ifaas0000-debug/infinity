@@ -33,3 +33,11 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: python bot.py
+      - name: Keep Repo Active (Auto-Heartbeat)
+        run: |
+          date -u > last_run.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add last_run.txt
+          git commit -m "chore: update heartbeat" || true
+          git push || true
