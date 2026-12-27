@@ -2,6 +2,8 @@ import os
 import random
 import requests
 import asyncio
+import time
+import base64
 from datetime import datetime
 import pytz
 import yfinance as yf
@@ -45,7 +47,6 @@ if is_market_time:
         df = df.dropna()
         last_candle_date = df.index[-1].tz_convert(ist).date()
 
-        # Verify NSE is actually open today (not a market holiday)
         if last_candle_date == now_ist.date() and len(df) >= 10:
             mode = "PAPER_TRADE"
             recent = df.tail(22)
@@ -67,13 +68,11 @@ if is_market_time:
                 risk_pts = max(round(sl_lvl - entry_zone, 1), 20.0)
                 target_lvl = round(entry_zone - (risk_pts * 2), 1)
 
-            # Rs 10,000 Virtual Capital Position Sizing (Max 10% Risk = Rs 1,000)
             lot_size = 75
             atm_premium = 115
             capital_used = lot_size * atm_premium
             max_risk_rs = 950
 
-            # Generate Pro Dark-Mode Candlestick Chart (1080x1920)
             mc = mpf.make_marketcolors(up="#00ff88", down="#ff4444", edge="inherit", wick="inherit", volume="in")
             s = mpf.make_mpf_style(marketcolors=mc, base_mpf_style="nightclouds", gridcolor="#222222")
             hlines = dict(hlines=[entry_zone, sl_lvl, target_lvl], colors=["#00bfff", "#ff3333", "#00ff88"], linestyle="--", linewidths=1.8)
@@ -120,7 +119,7 @@ Live Chart Data:
 Strict SEBI Compliance Rules:
 - Frame it 100% as an educational paper-trade case study, NEVER give buy/sell calls or guarantee profits.
 - Start with a sharp 3-second hook about how Rs 10,000 capital is managed on Nifty 50 today.
-- Keep it crisp (40 seconds / ~95 words).
+- Keep it crisp (38 seconds / ~90 words).
 - End with: 'Yeh sirf educational paper trade study hai, real trade se pehle apni research zaroor karein.'
 
 Output strictly in this format:
@@ -139,7 +138,7 @@ else:
     ]
     topic = random.choice(GYAN_TOPICS)
     prompt = f"""
-You are a practical Indian options trading mentor. Create a 40-second (~95 words) educational YouTube Short in natural Hinglish (Hindi in clean Roman script + English trading terms).
+You are a practical Indian options trading mentor. Create a 38-second (~90 words) educational YouTube Short in natural Hinglish (Hindi in clean Roman script + English trading terms).
 
 Topic: {topic}
 
@@ -212,7 +211,7 @@ if os.path.exists("bg.mp3"):
     final_audio = CompositeAudioClip([voice_audio, bg_fitted]).set_fps(44100)
 else:
     final_audio = voice_audio
-# 4. Build Background Video (Real Candlestick Chart for Paper Trade OR Pixabay for Gyan)
+# 4. Build Background Video (Real Candlestick Chart OR Pixabay Clips)
 if mode == "PAPER_TRADE" and os.path.exists("chart.png"):
     bg_video = ImageClip("chart.png").resize((1080, 1920)).set_duration(duration).set_audio(final_audio)
 else:
@@ -295,9 +294,10 @@ txt_clips.append(disclaimer_txt)
 final_video = CompositeVideoClip(txt_clips)
 final_video.write_videofile(
     "short.mp4",
-    fps=24,
+    fps=30,
     codec="libx264",
     audio_codec="aac",
+    ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
     threads=2,
     logger=None,
 )
@@ -331,4 +331,91 @@ body = {
 
 media = MediaFileUpload("short.mp4", chunksize=-1, resumable=True)
 response = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-print("Uploaded Successfully! Video ID:", response.execute().get("id"))
+print("YouTube Uploaded Successfully! Video ID:", response.execute().get("id"))
+# 7. Auto-Publish Same Video to Instagram Reels
+ig_user_id = os.environ.get("IG_USER_ID", "").strip()
+ig_token = os.environ.get("IG_ACCESS_TOKEN", "").strip()
+gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+repo_name = os.environ.get("REPO_NAME", "").strip()
+
+if ig_user_id and ig_token and gh_token and repo_name:
+    try:
+        print("Uploading MP4 to GitHub temp branch for direct Instagram URL...")
+        gh_headers = {"Authorization": f"Bearer {gh_token}", "Accept": "application/vnd.github+json"}
+        contents_api = f"https://api.github{'.'}com/repos/{repo_name}/contents/temp_reel.mp4"
+
+        # Check if file already exists on main branch to get its sha
+        existing = requests.get(contents_api, headers=gh_headers).json()
+        with open("short.mp4", "rb") as f:
+            b64_video = base64.b64encode(f.read()).decode("utf-8")
+
+        put_payload = {"message": "chore: upload temp reel", "content": b64_video}
+        if "sha" in existing:
+            put_payload["sha"] = existing["sha"]
+
+        up_res = requests.put(contents_api, headers=gh_headers, json=put_payload).json()
+        public_mp4_url = f"https://raw.githubusercontent{'.'}com/{repo_name}/main/temp_reel.mp4?t={int(time.time())}"
+        print("Direct Raw MP4 URL ready:", public_mp4_url)
+
+        ig_caption = (
+            f"{title.replace('#Shorts', '').strip()}\n\n"
+            f"{script}\n\n"
+            "DISCLAIMER: Educational & Paper-Trade Study Only. Not SEBI Registered Advice.\n\n"
+            "#Nifty50 #OptionTrading #PaperTrading #StockMarketIndia #PriceAction #BankNifty"
+        )
+
+        # Try https://instagram.com first (for Unified/Business Login tokens), fallback to https://facebook.com
+        domains = [f"https://graph.instagram{'.'}com/v21.0", f"https://graph.facebook{'.'}com/v21.0"]
+        creation_id = None
+        active_base = None
+
+        for base_domain in domains:
+            graph_base = f"{base_domain}/{ig_user_id}"
+            container = requests.post(
+                f"{graph_base}/media",
+                data={
+                    "media_type": "REELS",
+                    "video_url": public_mp4_url,
+                    "caption": ig_caption,
+                    "share_to_feed": "true",
+                    "access_token": ig_token,
+                },
+            ).json()
+            if container.get("id"):
+                creation_id = container["id"]
+                active_base = base_domain
+                print("IG Container created on:", base_domain)
+                break
+            else:
+                print(f"Endpoint {base_domain} response:", container)
+
+        if not creation_id:
+            raise RuntimeError("Could not create Instagram Reel container on any endpoint.")
+
+        # Wait for Instagram video processing
+        for _ in range(18):
+            time.sleep(10)
+            status_res = requests.get(
+                f"{active_base}/{creation_id}",
+                params={"fields": "status_code", "access_token": ig_token},
+            ).json()
+            sc = status_res.get("status_code")
+            if sc == "FINISHED":
+                break
+            if sc == "ERROR":
+                raise RuntimeError(f"IG Processing error: {status_res}")
+
+        # Publish Reel
+        pub_res = requests.post(
+            f"{active_base}/{ig_user_id}/media_publish",
+            data={"creation_id": creation_id, "access_token": ig_token},
+        ).json()
+        print("Instagram Reel Published Successfully! Media ID:", pub_res.get("id"))
+
+        # Clean up temp_reel.mp4 from repo so repo stays lightweight
+        del_check = requests.get(contents_api, headers=gh_headers).json()
+        if "sha" in del_check:
+            requests.delete(contents_api, headers=gh_headers, json={"message": "chore: cleanup temp reel", "sha": del_check["sha"]})
+
+    except Exception as e:
+        print("Instagram upload skipped/error:", e)
