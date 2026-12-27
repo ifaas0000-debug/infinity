@@ -196,12 +196,27 @@ for line in res.split("\n"):
 script = " ".join(script_lines).strip()
 print("Title:", title)
 
-# 3. Generate Voiceover + Background Music
+# 3. Generate Voiceover (3 Retries on Edge-TTS + Free gTTS Backup) + Background Music
+from gtts import gTTS
+
 async def make_audio():
     communicate = edge_tts.Communicate(script, "hi-IN-MadhurNeural", rate="+10%")
     await communicate.save("voice.mp3")
 
-asyncio.run(make_audio())
+tts_ok = False
+for attempt in range(3):
+    try:
+        asyncio.run(make_audio())
+        tts_ok = True
+        break
+    except Exception as e:
+        print(f"Edge-TTS attempt {attempt + 1} retrying:", e)
+        time.sleep(3)
+
+if not tts_ok:
+    print("Using gTTS backup voice...")
+    gTTS(text=script, lang="hi", tld="co.in").save("voice.mp3")
+
 voice_audio = AudioFileClip("voice.mp3")
 duration = voice_audio.duration
 
@@ -211,6 +226,7 @@ if os.path.exists("bg.mp3"):
     final_audio = CompositeAudioClip([voice_audio, bg_fitted]).set_fps(44100)
 else:
     final_audio = voice_audio
+
 # 4. Build Background Video (Real Candlestick Chart OR Pixabay Clips)
 if mode == "PAPER_TRADE" and os.path.exists("chart.png"):
     bg_video = ImageClip("chart.png").resize((1080, 1920)).set_duration(duration).set_audio(final_audio)
