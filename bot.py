@@ -1,4 +1,5 @@
 import os
+import json
 import random
 import requests
 import asyncio
@@ -10,6 +11,7 @@ import yfinance as yf
 import mplfinance as mpf
 import pandas as pd
 import edge_tts
+from gtts import gTTS
 from PIL import Image
 
 if not hasattr(Image, "ANTIALIAS"):
@@ -41,85 +43,145 @@ chart_info = {}
 
 if is_market_time:
     try:
-        df = yf.download("^NSEI", period="2d", interval="15m", progress=False)
+        df = yf.download("^NSEI", period="3d", interval="15m", progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         df = df.dropna()
         last_candle_date = df.index[-1].tz_convert(ist).date()
 
-        if last_candle_date == now_ist.date() and len(df) >= 10:
-            mode = "PAPER_TRADE"
+        if last_candle_date == now_ist.date() and len(df) >= 15:
+            # Calculate RSI-14 & EMA-9 for smarter trend filtering
+            delta = df["Close"].diff()
+            gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+            loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+            rs = gain / loss.replace(0, 1e-9)
+            df["RSI"] = 100 - (100 / (1 + rs))
+
             recent = df.tail(22)
             spot = float(recent["Close"].iloc[-1])
             ema9 = float(recent["Close"].ewm(span=9).mean().iloc[-1])
+            rsi_val = round(float(recent["RSI"].iloc[-1]), 1)
             high_lvl = float(recent["High"].tail(6).max())
             low_lvl = float(recent["Low"].tail(6).min())
 
-            if spot >= ema9:
-                bias = "Bullish (CE Side Study)"
-                entry_zone = round(spot, 1)
-                sl_lvl = round(low_lvl - 10, 1)
-                risk_pts = max(round(entry_zone - sl_lvl, 1), 20.0)
-                target_lvl = round(entry_zone + (risk_pts * 2), 1)
+            # Avoid dead sideways trap (RSI between 47 and 53)
+            if 47.0 <= rsi_val <= 53.0:
+                print(f"Sideways market detected (RSI={rsi_val}), switching to GYAN mode.")
+                mode = "GYAN"
             else:
-                bias = "Bearish (PE Side Study)"
-                entry_zone = round(spot, 1)
-                sl_lvl = round(high_lvl + 10, 1)
-                risk_pts = max(round(sl_lvl - entry_zone, 1), 20.0)
-                target_lvl = round(entry_zone - (risk_pts * 2), 1)
+                mode = "PAPER_TRADE"
+                if spot >= ema9 and rsi_val > 53.0:
+                    bias = f"Bullish CE Study (RSI {rsi_val})"
+                    entry_zone = round(spot, 1)
+                    sl_lvl = round(low_lvl - 10, 1)
+                    risk_pts = max(round(entry_zone - sl_lvl, 1), 20.0)
+                    target_lvl = round(entry_zone + (risk_pts * 2), 1)
+                else:
+                    bias = f"Bearish PE Study (RSI {rsi_val})"
+                    entry_zone = round(spot, 1)
+                    sl_lvl = round(high_lvl + 10, 1)
+                    risk_pts = max(round(sl_lvl - entry_zone, 1), 20.0)
+                    target_lvl = round(entry_zone - (risk_pts * 2), 1)
 
-            lot_size = 65
-            atm_premium = 125
-            capital_used = lot_size * atm_premium
-            max_risk_rs = 950
+                # Updated Nifty 50 Lot Size = 65 Qty within Rs 10,000 Virtual Budget
+                lot_size = 65
+                atm_premium = 125
+                capital_used = lot_size * atm_premium
+                max_risk_rs = 950
 
+                mc = mpf.make_marketcolors(up="#00ff88", down="#ff4444", edge="inherit", wick="inherit", volume="in")
+                s = mpf.make_mpf_style(marketcolors=mc, base_mpf_style="nightclouds", gridcolor="#222222")
+                hlines = dict(hlines=[entry_zone, sl_lvl, target_lvl], colors=["#00bfff", "#ff3333", "#00ff88"], linestyle="--", linewidths=1.8)
 
-            mc = mpf.make_marketcolors(up="#00ff88", down="#ff4444", edge="inherit", wick="inherit", volume="in")
-            s = mpf.make_mpf_style(marketcolors=mc, base_mpf_style="nightclouds", gridcolor="#222222")
-            hlines = dict(hlines=[entry_zone, sl_lvl, target_lvl], colors=["#00bfff", "#ff3333", "#00ff88"], linestyle="--", linewidths=1.8)
-
-            mpf.plot(
-                recent,
-                type="candle",
-                style=s,
-                hlines=hlines,
-                title=f"\nNIFTY 50 | Rs 10k Virtual Setup ({now_ist.strftime('%I:%M %p')})",
-                ylabel="Nifty Spot",
-                figsize=(6.5, 11.5),
-                savefig=dict(fname="chart.png", dpi=170, bbox_inches="tight", pad_inches=0.2),
-            )
-            chart_info = {
-                "spot": spot,
-                "bias": bias,
-                "entry": entry_zone,
-                "sl": sl_lvl,
-                "target": target_lvl,
-                "capital_used": capital_used,
-                "max_risk_rs": max_risk_rs,
-            }
+                mpf.plot(
+                    recent,
+                    type="candle",
+                    style=s,
+                    hlines=hlines,
+                    title=f"\nNIFTY 50 | Rs 10k Virtual Setup ({now_ist.strftime('%I:%M %p')})",
+                    ylabel="Nifty Spot",
+                    figsize=(6.5, 11.5),
+                    savefig=dict(fname="chart.png", dpi=170, bbox_inches="tight", pad_inches=0.2),
+                )
+                chart_info = {
+                    "spot": spot,
+                    "rsi": rsi_val,
+                    "bias": bias,
+                    "entry": entry_zone,
+                    "sl": sl_lvl,
+                    "target": target_lvl,
+                    "lot_size": lot_size,
+                    "capital_used": capital_used,
+                    "max_risk_rs": max_risk_rs,
+                }
     except Exception as e:
         print("Market data check failed, switching to GYAN mode:", e)
         mode = "GYAN"
 
 print("Running Mode:", mode)
-# 2. Generate SEBI-Safe Educational Script via Groq
+# 2. Self-Learning Analytics Memory (Reads past YouTube views to improve hooks)
+oauth_token_url = f"https://oauth2{'.'}googleapis{'.'}com/token"
+creds = Credentials(
+    token=None,
+    refresh_token=os.environ["YT_REFRESH_TOKEN"],
+    token_uri=oauth_token_url,
+    client_id=os.environ["YT_CLIENT_ID"],
+    client_secret=os.environ["YT_CLIENT_SECRET"],
+)
+youtube = build("youtube", "v3", credentials=creds)
+
+MEMORY_FILE = "analytics_memory.json"
+memory_data = []
+if os.path.exists(MEMORY_FILE):
+    try:
+        with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+            memory_data = json.load(f)
+    except Exception:
+        memory_data = []
+
+past_ids = [item["id"] for item in memory_data[-15:] if item.get("id")]
+if past_ids:
+    try:
+        stats_res = youtube.videos().list(part="statistics", id=",".join(past_ids)).execute()
+        stats_map = {v["id"]: int(v["statistics"].get("viewCount", 0)) for v in stats_res.get("items", [])}
+        for item in memory_data:
+            if item.get("id") in stats_map:
+                item["views"] = stats_map[item["id"]]
+    except Exception as e:
+        print("Analytics refresh skipped:", e)
+
+sorted_vids = sorted(memory_data, key=lambda x: x.get("views", 0), reverse=True)
+top_winners = [f"{v['title']} ({v.get('views', 0)} views)" for v in sorted_vids[:3]]
+past_titles = [v["title"] for v in memory_data[-20:]]
+
+learning_context = ""
+if top_winners:
+    learning_context = f"""
+SELF-LEARNING CHANNEL INSIGHTS:
+- Top Performing Past Titles: {top_winners}
+- Already Covered Titles (DO NOT REPEAT): {past_titles}
+- Follow the hook energy and structure of the Top Performing Titles while keeping content 100% fresh.
+"""
+
+# 3. Generate SEBI-Safe Educational Script via Groq
 client = Groq(api_key=os.environ["GROQ_API_KEY"])
 
 if mode == "PAPER_TRADE":
     prompt = f"""
-You are a disciplined Indian Nifty 50 options educator. Explain a purely educational paper-trade chart study using a Rs 10,000 virtual capital rule in natural Hinglish (Hindi written in clean Roman Hinglish with English trading terms like Nifty, Stop-Loss, Target, Risk-Reward).
+You are a disciplined Indian Nifty 50 options educator. Explain a purely educational paper-trade chart study using a Rs 10,000 virtual capital rule in natural Hinglish (Hindi written in clean Roman Hinglish with English trading terms like Nifty, RSI, Stop-Loss, Target, Risk-Reward).
 
 Live Chart Data:
-- Nifty 50 Spot: {chart_info['spot']}
+- Nifty 50 Spot: {chart_info['spot']} (RSI-14: {chart_info['rsi']})
 - Trend Bias: {chart_info['bias']}
 - Reference Zone: {chart_info['entry']}
 - Chart Stop-Loss Level: {chart_info['sl']}
 - 1:2 Target Level: {chart_info['target']}
-- Virtual Capital Rule: Out of Rs 10,000 budget, approx Rs {chart_info['capital_used']} used for 1 lot ATM option study, capping max risk under Rs {chart_info['max_risk_rs']}.
+- Virtual Capital Rule: Out of Rs 10,000 budget, 1 Nifty Lot ({chart_info['lot_size']} qty) uses approx Rs {chart_info['capital_used']}, capping max risk under Rs {chart_info['max_risk_rs']}.
+{learning_context}
 
 Strict SEBI Compliance Rules:
 - Frame it 100% as an educational paper-trade case study, NEVER give buy/sell calls or guarantee profits.
-- Start with a sharp 3-second hook about how Rs 10,000 capital is managed on Nifty 50 today.
+- Start with a sharp 3-second hook about managing Rs 10,000 capital on Nifty 50 today.
 - Keep it crisp (38 seconds / ~90 words).
 - End with: 'Yeh sirf educational paper trade study hai, real trade se pehle apni research zaroor karein.'
 
@@ -131,10 +193,10 @@ SCRIPT: <Only the spoken narration>
 else:
     GYAN_TOPICS = [
         "Option Buying mein Theta Decay (Time Value) premium ko kaise khata hai",
-        "Rs 10,000 chhote capital se Nifty Option trading mein Risk Management kaise karein",
+        "Rs 10,000 chhote capital aur 65 lot size ke saath Nifty Option Risk Management kaise karein",
         "Overtrading aur Revenge Trading se bachne ke 3 golden rules",
         "Nifty Option Chain mein Open Interest (OI) aur PCR ka asli matlab kya hota hai",
-        "Stop-Loss hit hone ke baad bhi ek disciplined trader profitable kaise rehta hai",
+        "RSI aur EMA ka combination sideways market mein loss se kaise bachata hai",
         "Out of the Money (OTM) vs At the Money (ATM) options mein kya fark hai",
     ]
     topic = random.choice(GYAN_TOPICS)
@@ -142,10 +204,11 @@ else:
 You are a practical Indian options trading mentor. Create a 38-second (~90 words) educational YouTube Short in natural Hinglish (Hindi in clean Roman script + English trading terms).
 
 Topic: {topic}
+{learning_context}
 
 Rules:
 - Start with a strong hook that stops traders from scrolling.
-- Give practical, clear examples for Nifty 50 option buyers.
+- Give practical, clear examples for Nifty 50 option buyers (lot size 65).
 - Do NOT promise profits or give tips.
 - End with a question to boost comments.
 
@@ -197,9 +260,7 @@ for line in res.split("\n"):
 script = " ".join(script_lines).strip()
 print("Title:", title)
 
-# 3. Generate Voiceover (3 Retries on Edge-TTS + Free gTTS Backup) + Background Music
-from gtts import gTTS
-
+# 4. Generate Voiceover (3 Retries on Edge-TTS + gTTS Backup) + Background Music
 async def make_audio():
     communicate = edge_tts.Communicate(script, "hi-IN-MadhurNeural", rate="+10%")
     await communicate.save("voice.mp3")
@@ -227,8 +288,7 @@ if os.path.exists("bg.mp3"):
     final_audio = CompositeAudioClip([voice_audio, bg_fitted]).set_fps(44100)
 else:
     final_audio = voice_audio
-
-# 4. Build Background Video (Real Candlestick Chart OR Pixabay Clips)
+# 5. Build Background Video (Real Candlestick Chart OR Pixabay Clips)
 if mode == "PAPER_TRADE" and os.path.exists("chart.png"):
     bg_video = ImageClip("chart.png").resize((1080, 1920)).set_duration(duration).set_audio(final_audio)
 else:
@@ -277,7 +337,7 @@ else:
 
     bg_video = concatenate_videoclips(clips, method="compose").subclip(0, duration).set_audio(final_audio)
 
-# 5. Burn Subtitles + Permanent SEBI Educational Disclaimer Banner
+# 6. Burn Subtitles + Permanent SEBI Educational Disclaimer Banner
 words = script.split()
 chunks = [" ".join(words[i : i + 4]) for i in range(0, len(words), 4)]
 chunk_dur = duration / max(len(chunks), 1)
@@ -320,22 +380,12 @@ final_video.write_videofile(
 )
 print("Video rendered successfully!")
 
-# 6. Auto-Upload to YouTube
-oauth_token_url = f"https://oauth2{'.'}googleapis{'.'}com/token"
-creds = Credentials(
-    token=None,
-    refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri=oauth_token_url,
-    client_id=os.environ["YT_CLIENT_ID"],
-    client_secret=os.environ["YT_CLIENT_SECRET"],
-)
-
+# 7. Auto-Upload to YouTube & Save to Self-Learning Memory
 sebi_desc = (
     "\n\nDISCLAIMER: This video is strictly for educational and paper-trading study purposes only. "
     "We are not SEBI-registered investment advisors. Options trading carries high market risk."
 )
 
-youtube = build("youtube", "v3", credentials=creds)
 body = {
     "snippet": {
         "title": title,
@@ -347,21 +397,24 @@ body = {
 }
 
 media = MediaFileUpload("short.mp4", chunksize=-1, resumable=True)
-response = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-print("YouTube Uploaded Successfully! Video ID:", response.execute().get("id"))
-# 7. Auto-Publish Same Video to Instagram Reels
-ig_user_id = os.environ.get("IG_USER_ID", "").strip()
-ig_token = os.environ.get("IG_ACCESS_TOKEN", "").strip()
+yt_res = youtube.videos().insert(part="snippet,status", body=body, media_body=media).execute()
+new_vid_id = yt_res.get("id")
+print("YouTube Uploaded Successfully! Video ID:", new_vid_id)
+
+memory_data.append({"id": new_vid_id, "title": title, "views": 0})
+with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+    json.dump(memory_data[-50:], f, indent=2, ensure_ascii=False)
+# 8. Auto-Publish Same Video to Instagram Reels via Make.com Webhook
+make_webhook = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
 gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
 repo_name = os.environ.get("REPO_NAME", "").strip()
 
-if ig_user_id and ig_token and gh_token and repo_name:
+if make_webhook and gh_token and repo_name:
     try:
-        print("Uploading MP4 to GitHub temp branch for direct Instagram URL...")
+        print("Hosting MP4 temporarily on GitHub for Make.com Instagram Reel...")
         gh_headers = {"Authorization": f"Bearer {gh_token}", "Accept": "application/vnd.github+json"}
         contents_api = f"https://api.github{'.'}com/repos/{repo_name}/contents/temp_reel.mp4"
 
-        # Check if file already exists on main branch to get its sha
         existing = requests.get(contents_api, headers=gh_headers).json()
         with open("short.mp4", "rb") as f:
             b64_video = base64.b64encode(f.read()).decode("utf-8")
@@ -370,9 +423,8 @@ if ig_user_id and ig_token and gh_token and repo_name:
         if "sha" in existing:
             put_payload["sha"] = existing["sha"]
 
-        up_res = requests.put(contents_api, headers=gh_headers, json=put_payload).json()
+        requests.put(contents_api, headers=gh_headers, json=put_payload).json()
         public_mp4_url = f"https://raw.githubusercontent{'.'}com/{repo_name}/main/temp_reel.mp4?t={int(time.time())}"
-        print("Direct Raw MP4 URL ready:", public_mp4_url)
 
         ig_caption = (
             f"{title.replace('#Shorts', '').strip()}\n\n"
@@ -381,58 +433,18 @@ if ig_user_id and ig_token and gh_token and repo_name:
             "#Nifty50 #OptionTrading #PaperTrading #StockMarketIndia #PriceAction #BankNifty"
         )
 
-        # Try https://instagram.com first (for Unified/Business Login tokens), fallback to https://facebook.com
-        domains = [f"https://graph.instagram{'.'}com/v21.0", f"https://graph.facebook{'.'}com/v21.0"]
-        creation_id = None
-        active_base = None
+        wh_res = requests.post(
+            make_webhook,
+            json={"video_url": public_mp4_url, "caption": ig_caption},
+            timeout=30,
+        )
+        print("Sent to Make.com Instagram Webhook! Status:", wh_res.status_code)
 
-        for base_domain in domains:
-            graph_base = f"{base_domain}/{ig_user_id}"
-            container = requests.post(
-                f"{graph_base}/media",
-                data={
-                    "media_type": "REELS",
-                    "video_url": public_mp4_url,
-                    "caption": ig_caption,
-                    "share_to_feed": "true",
-                    "access_token": ig_token,
-                },
-            ).json()
-            if container.get("id"):
-                creation_id = container["id"]
-                active_base = base_domain
-                print("IG Container created on:", base_domain)
-                break
-            else:
-                print(f"Endpoint {base_domain} response:", container)
-
-        if not creation_id:
-            raise RuntimeError("Could not create Instagram Reel container on any endpoint.")
-
-        # Wait for Instagram video processing
-        for _ in range(18):
-            time.sleep(10)
-            status_res = requests.get(
-                f"{active_base}/{creation_id}",
-                params={"fields": "status_code", "access_token": ig_token},
-            ).json()
-            sc = status_res.get("status_code")
-            if sc == "FINISHED":
-                break
-            if sc == "ERROR":
-                raise RuntimeError(f"IG Processing error: {status_res}")
-
-        # Publish Reel
-        pub_res = requests.post(
-            f"{active_base}/{ig_user_id}/media_publish",
-            data={"creation_id": creation_id, "access_token": ig_token},
-        ).json()
-        print("Instagram Reel Published Successfully! Media ID:", pub_res.get("id"))
-
-        # Clean up temp_reel.mp4 from repo so repo stays lightweight
+        # Wait 45s so Make.com finishes downloading temp_reel.mp4 before cleanup
+        time.sleep(45)
         del_check = requests.get(contents_api, headers=gh_headers).json()
         if "sha" in del_check:
             requests.delete(contents_api, headers=gh_headers, json={"message": "chore: cleanup temp reel", "sha": del_check["sha"]})
 
     except Exception as e:
-        print("Instagram upload skipped/error:", e)
+        print("Make.com Instagram webhook error:", e)
