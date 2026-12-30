@@ -258,6 +258,15 @@ for line in res.split("\n"):
         script_lines.append(line)
 
 script = " ".join(script_lines).strip()
+import re
+# Clean any accidental prompt labels like "3-second hook:" or "**" from voiceover/subtitles
+script = re.sub(r"(?i)(3-second hook|hook|script|intro|outro)\s*:\s*", "", script)
+script = script.replace("*", "").replace('"', "").strip()
+
+# Cap script at max 85 words so video NEVER crosses 55 seconds (stays 100% YouTube Short)
+words_limit = script.split()
+if len(words_limit) > 85:
+    script = " ".join(words_limit[:85]).strip()
 print("Title:", title)
 
 # 4. Generate Voiceover (3 Retries on Edge-TTS + gTTS Backup) + Background Music
