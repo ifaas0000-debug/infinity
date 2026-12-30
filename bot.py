@@ -68,10 +68,11 @@ if is_market_time:
                 risk_pts = max(round(sl_lvl - entry_zone, 1), 20.0)
                 target_lvl = round(entry_zone - (risk_pts * 2), 1)
 
-            lot_size = 75
-            atm_premium = 115
+            lot_size = 65
+            atm_premium = 125
             capital_used = lot_size * atm_premium
             max_risk_rs = 950
+
 
             mc = mpf.make_marketcolors(up="#00ff88", down="#ff4444", edge="inherit", wick="inherit", volume="in")
             s = mpf.make_mpf_style(marketcolors=mc, base_mpf_style="nightclouds", gridcolor="#222222")
