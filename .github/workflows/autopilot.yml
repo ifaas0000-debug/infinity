@@ -49,3 +49,4 @@ jobs:
           git add last_run.txt
           git commit -m "chore: update heartbeat" || true
           git push || true
+          git add last_run.txt analytics_memory.json
